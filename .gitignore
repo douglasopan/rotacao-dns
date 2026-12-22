@@ -1,0 +1,9 @@
+*.exe
+*.zip
+*.pyc
+__pycache__/
+*.o
+*.obj
+dns-original.json
+catalog.json
+ui.json
