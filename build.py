@@ -1,7 +1,7 @@
 """Build a small native Windows x64 launcher with GNU as/ld; no downloads."""
 from pathlib import Path
 import base64, gzip, struct, subprocess, tempfile
-from brand import make_icon
+from brand import make_icon, make_tray_ico
 
 dll = 'KERNEL32.dll'
 apis = ['GetSystemDirectoryW','CreateProcessW','WaitForSingleObject',
@@ -9,7 +9,8 @@ apis = ['GetSystemDirectoryW','CreateProcessW','WaitForSingleObject',
         'GetModuleFileNameW','GetCommandLineW','SetEnvironmentVariableW']
 marker = 'PANDOT_UI_SECTION_3A76'
 engine = Path('Engine.ps1').read_text(encoding='utf-8')
-script = engine + '\n' + marker + '\n' + Path('Interface.ps1').read_text(encoding='utf-8')
+icon_text=base64.b64encode(make_tray_ico()).decode('ascii')
+script = engine + '\n' + marker + '\n' + "$script:embeddedIcon='" + icon_text + "'\n" + Path('Interface.ps1').read_text(encoding='utf-8')
 # Compression only keeps the embedded source under the Windows command-line limit.
 packed = base64.b64encode(gzip.compress(script.encode('utf-8'),mtime=0)).decode('ascii')
 bootstrap = "$m=[IO.MemoryStream]::new([Convert]::FromBase64String('" + packed + "'));$g=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$r=[IO.StreamReader]::new($g,[Text.Encoding]::UTF8);try{$s=$r.ReadToEnd()}finally{$r.Dispose()};$p=$s -split '" + marker + "',2;$script:embeddedEngine=$p[0];& ([scriptblock]::Create($p[1]))"
@@ -150,7 +151,7 @@ resource_start = pad(len(code),4096)
 code = code.ljust(resource_start,b'\0')
 manifest = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="5.0.0.0" processorArchitecture="amd64" name="PanDot.RotacaoDNS" type="win32"/>
+  <assemblyIdentity version="5.1.1.0" processorArchitecture="amd64" name="PanDot.RotacaoDNS" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
     <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
   </requestedPrivileges></security></trustInfo>

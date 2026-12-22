@@ -37,3 +37,29 @@ def make_icon(side=64):
     def chunk(tag,data):
         return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data)&0xffffffff)
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',side,side,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw,9))+chunk(b'IEND',b'')
+
+def make_tray_ico(side=32):
+    """Standalone ICO with a Windows bitmap image, independent of file associations."""
+    png = make_icon(side)
+    offset = 8
+    compressed = bytearray()
+    while offset < len(png):
+        n, tag = struct.unpack_from('>I4s', png, offset)
+        if tag == b'IDAT':
+            compressed.extend(png[offset+8:offset+8+n])
+        offset += 12+n
+    pixels = zlib.decompress(compressed)
+    stride = 1 + side*4
+    color, mask = bytearray(), bytearray()
+    mask_stride = ((side+31)//32)*4
+    for y in range(side-1,-1,-1):
+        line = pixels[y*stride+1:(y+1)*stride]
+        bits = bytearray(mask_stride)
+        for x in range(side):
+            r,g,b,a = line[x*4:x*4+4]
+            color.extend((b,g,r,a))
+            if not a:
+                bits[x//8] |= 1 << (7-x%8)
+        mask.extend(bits)
+    dib = struct.pack('<IiiHHIIiiII',40,side,side*2,1,32,0,len(color),0,0,0,0)+color+mask
+    return struct.pack('<HHHBBBBHHII',0,1,1,side,side,0,0,1,32,len(dib),22)+dib

@@ -1,0 +1,40 @@
+ROTAÇÃO DNS 5.1.1 | Windows 10/11 x64
+
+1. Feche a edição anterior com Sair e restaurar, extraia este ZIP e abra
+   RotacaoDNS-Bandeja.exe. A abertura manual solicita permissão do Windows.
+   Abrir no login não inicia a rotação nem pede elevação sozinho; nesse caso
+   o pedido de administrador aparece quando você for aplicar ou restaurar DNS.
+
+2. Selecione uma aba e marque quantos serviços quiser. Uma marcação mantém
+   aquele serviço; várias percorrem todos, na ordem cadastrada na aba. A
+   ordenação visual não altera essa ordem. Sem marcar nenhum, Iniciar mede
+   toda a aba e escolhe pela latência; Iniciar sem testar percorre a aba na
+   ordem cadastrada. O conjunto marcado vale no próximo Iniciar.
+
+3. Iniciar sem testar aplica os IPs cadastrados diretamente, sem verificar se
+   respondem. Iniciar, Só testar e Trocar agora continuam disponíveis.
+   Trocar agora mantém o modo escolhido ao iniciar. Parar e restaurar devolve
+   a configuração anterior, incluindo DNS manual se havia um.
+
+4. Timeout por IP: de 1 a 60 segundos, com 5 de padrão. Se um servidor estourar
+   esse prazo, a célula mostra Tempo limite, e o programa continua nos demais.
+   É um limite por IP em medição, não um limite para a aba inteira.
+
+5. As abas Padrão, Grupo A, Grupo B e Grupo C são independentes. + Grupo cria
+   outra; Editar grupo renomeia. A rotação usa só a aba selecionada no início.
+   Adicionar/Remover mexem na aba atual. Listas anteriores são migradas para
+   Padrão sem apagar o arquivo anterior.
+
+6. Exportar CSV salva Nome, Primario e Secundario, sem métricas. Importar CSV
+   aceita vírgula ou ponto e vírgula e deixa escolher entre adicionar os itens
+   ou substituir a aba. Lista-exemplo.csv já vem no formato. Deixe o secundário
+   vazio para um serviço de um só IP.
+
+Selecione Intercalar com DNS do Windows para usar o DNS automático da rede
+entre as etapas. Sobre usa o mesmo fundo de vidro onde o Windows permitir.
+O ícone da bandeja vem embutido no programa, sem depender de outro app.
+
+O programa altera apenas o DNS IPv4. A opção sem teste pode causar perda de
+resolução se o IP não responder; nesse caso use Parar e restaurar. O pacote
+e o lançador foram verificados com APIs simuladas. A janela e a troca real
+de DNS ainda precisam ser verificadas em Windows.

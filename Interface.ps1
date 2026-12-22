@@ -11,17 +11,23 @@ $script:boot = $script:launchLine -match '\s--rotacao-boot\s*$'
 $script:runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $script:runName = 'PanDotRotacaoDNS'
 $script:prefFile = Join-Path $stateDir 'ui.json'
-$script:prefs = @{Tray=$false; Minutes=1; Dhcp=$true}
+$script:prefs = @{Tray=$false; Minutes=1; Dhcp=$true; Timeout=5}
 try {
     if (Test-Path -LiteralPath $script:prefFile) {
         $loaded = Get-Content -LiteralPath $script:prefFile -Raw | ConvertFrom-Json
         $script:prefs.Tray = $loaded.Tray -eq $true
+        if ($loaded.PSObject.Properties['Timeout']) { $script:prefs.Timeout=[Math]::Min(60,[Math]::Max(1,[int]$loaded.Timeout)) }
         if ($loaded.PSObject.Properties['Dhcp']) { $script:prefs.Dhcp=$loaded.Dhcp -eq $true }
         $script:prefs.Minutes = [Math]::Min(120,[Math]::Max(1,[int]$loaded.Minutes))
     }
 } catch {}
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $script:isAdmin=([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# Abertura manual pede UAC automaticamente. O login do Windows não pede UAC.
+if (!$script:isAdmin -and !$script:boot -and $script:launchLine -notmatch '\s--rotacao-admin-open\s*$' -and
+    $script:exe -and [IO.File]::Exists($script:exe)) {
+    try { Start-Process -FilePath $script:exe -Verb RunAs -ArgumentList '--rotacao-admin-open' -ErrorAction Stop; return } catch {}
+}
 $mutex = [Threading.Mutex]::new($false,'Local\PanDot-RotacaoDNS-1')
 $script:held = $false
 try {
@@ -30,9 +36,9 @@ try {
     if (!$script:held) { throw 'Feche a outra janela do RotacaoDNS antes de abrir esta.' }
     $script:forceExit=$false
     $script:form = [Windows.Forms.Form]::new()
-    $form.Text = 'Rotação DNS'
-    $form.ClientSize = [Drawing.Size]::new(850,555)
-    $form.MinimumSize = [Drawing.Size]::new(870,565)
+    $form.Text = 'Rotação DNS 5.1.1'
+    $form.ClientSize = [Drawing.Size]::new(1010,620)
+    $form.MinimumSize = [Drawing.Size]::new(1030,640)
     $form.StartPosition = 'CenterScreen'
     $form.AutoScaleDimensions = [Drawing.SizeF]::new(96,96)
     $form.AutoScaleMode = 'Dpi'
@@ -56,28 +62,41 @@ try {
     $minutes = Add-UI NumericUpDown '' 530 84 70 30
     $minutes.Minimum = 1; $minutes.Maximum = 120; $minutes.Value = $script:prefs.Minutes
     $minutes.TextAlign = 'Center'
+    $null=Add-UI Label 'Timeout por IP (s)' 625 88 146 25
+    $timeoutBox=Add-UI NumericUpDown '' 773 84 66 30
+    $timeoutBox.Minimum=1; $timeoutBox.Maximum=60; $timeoutBox.Value=$script:prefs.Timeout
+    $timeoutBox.TextAlign='Center'
 
     $startButton = Add-UI Button 'Iniciar' 20 127 118 34
     $startButton.BackColor = [Drawing.Color]::FromArgb(16,105,88)
     $startButton.ForeColor = [Drawing.Color]::White
     $startButton.FlatStyle = 'Flat'
-    $quickButton = Add-UI Button 'Trocar agora' 146 127 138 34
-    $testButton = Add-UI Button 'Só testar' 292 127 125 34
-    $stopButton = Add-UI Button 'Parar e restaurar' 425 127 170 34
-    $addButton = Add-UI Button 'Adicionar' 605 127 101 34
-    $removeButton = Add-UI Button 'Remover' 715 127 101 34
+    $blindButton = Add-UI Button 'Iniciar sem testar' 144 127 155 34
+    $quickButton = Add-UI Button 'Trocar agora' 307 127 132 34
+    $testButton = Add-UI Button 'Só testar' 447 127 110 34
+    $stopButton = Add-UI Button 'Parar e restaurar' 565 127 155 34
+    $addButton = Add-UI Button 'Adicionar' 728 127 100 34
+    $removeButton = Add-UI Button 'Remover' 836 127 100 34
     $bootBox = Add-UI CheckBox 'Abrir com o Windows' 20 172 212 26
     $trayBox = Add-UI CheckBox 'Manter na bandeja ao fechar' 244 172 278 26
-    $dhcpBox = Add-UI CheckBox 'Intercalar com DNS do Windows' 516 172 306 26
-    $aboutButton = Add-UI Button 'Sobre' 748 23 66 30
-    $manualHint = Add-UI Label 'Marque 2 serviços para alternar entre eles. Sem seleção: rápido ⇄ automático.' 20 203 810 23
-    $active = Add-UI Label 'Em uso: não alterado pelo programa' 20 230 810 25
+    $dhcpBox = Add-UI CheckBox 'Intercalar com DNS do Windows' 540 172 430 30
+    $dhcpBox.AutoSize=$true
+    $aboutButton = Add-UI Button 'Sobre' 916 23 66 30
+    $manualHint = Add-UI Label 'Marque quantos serviços quiser. Sem marcações, Iniciar mede toda a aba ativa.' 20 203 966 23
+    $active = Add-UI Label 'Em uso: não alterado pelo programa' 20 230 966 25
     $active.AutoEllipsis = $true
     $active.Anchor = 'Top, Left, Right'
     $active.Font = [Drawing.Font]::new('Segoe UI',11,[Drawing.FontStyle]::Bold)
-    $status = Add-UI Label 'Pronto.' 20 258 810 43
+    $status = Add-UI Label 'Pronto.' 20 257 966 36
     $status.Anchor = 'Top, Left, Right'
-    $grid = Add-UI ListView '' 20 306 810 215
+    $groupTabs=Add-UI TabControl '' 20 296 560 32
+    $groupTabs.Anchor='Top, Left, Right'
+    $newGroupButton=Add-UI Button '+ Grupo' 585 295 85 29
+    $editGroupButton=Add-UI Button 'Editar grupo' 676 295 100 29
+    $importButton=Add-UI Button 'Importar CSV' 782 295 100 29
+    $exportButton=Add-UI Button 'Exportar CSV' 888 295 105 29
+    foreach ($groupButton in @($newGroupButton,$editGroupButton,$importButton,$exportButton)) { $groupButton.Anchor='Top, Right' }
+    $grid = Add-UI ListView '' 20 332 973 252
     $grid.Anchor = 'Top, Bottom, Left, Right'
     $grid.View = 'Details'
     $grid.HeaderStyle = 'Clickable'
@@ -86,63 +105,102 @@ try {
     $grid.CheckBoxes = $true
     $grid.HideSelection = $false
     $grid.MultiSelect = $false
-    foreach ($col in @(@('Pos.',48),@('Serviço',246),@('IP preferido',145),@('Mediana',97),@('IP reserva',140),@('Mediana',94))) {
+    foreach ($col in @(@('Pos.',55),@('Serviço',294),@('IP preferido',145),@('Mediana',130),@('IP reserva',140),@('Mediana',135))) {
         [void]$grid.Columns.Add([string]$col[0],[int]$col[1])
     }
-    $countdown = Add-UI Label '' 20 528 810 23
+    $countdown = Add-UI Label '' 20 590 973 24
     $countdown.Anchor = 'Bottom, Left, Right'
 
     $script:brandIcon=$null
+    $script:brandIconStream=$null
     try {
-        if ($script:exe -and [IO.File]::Exists($script:exe)) {
-            $script:brandIcon=[Drawing.Icon]::ExtractAssociatedIcon($script:exe)
+        if ($script:embeddedIcon) {
+            $script:brandIconStream=[IO.MemoryStream]::new([Convert]::FromBase64String($script:embeddedIcon))
+            $script:brandIcon=[Drawing.Icon]::new($script:brandIconStream,32,32)
             $form.Icon=$script:brandIcon
         }
     } catch {}
-    $form.BackColor=[Drawing.Color]::FromArgb(236,244,251)
-    $form.ForeColor=[Drawing.Color]::FromArgb(22,49,70)
-    $hero = [Windows.Forms.Panel]::new()
-    $hero.SetBounds(0,0,$form.ClientSize.Width,77)
-    $hero.Anchor='Top, Left, Right'
-    $hero.BackColor=[Drawing.Color]::FromArgb(22,44,64)
-    $form.Controls.Add($hero)
-    $hero.SendToBack()
-    $script:mica=$false
-    $hero.Add_Paint({
-        param($sender,$ev)
-        if ($script:mica) { $ev.Graphics.Clear([Drawing.Color]::Black); return }
-        $gloss=[Drawing.Drawing2D.LinearGradientBrush]::new(
-            $hero.ClientRectangle,[Drawing.Color]::FromArgb(19,36,59),[Drawing.Color]::FromArgb(37,100,115),15.0)
-        try { $ev.Graphics.FillRectangle($gloss,$hero.ClientRectangle) } finally { $gloss.Dispose() }
-    })
-    $title.Location=[Drawing.Point]::new(72,8)
-    $title.ForeColor=[Drawing.Color]::FromArgb(238,254,255)
-    $title.BackColor=[Drawing.Color]::Transparent
-    $hero.Controls.Add($title)
-    $subtitle.ForeColor=[Drawing.Color]::FromArgb(163,224,224)
-    $subtitle.BackColor=[Drawing.Color]::Transparent
-    $hero.Controls.Add($subtitle)
-    $hero.Controls.Add($aboutButton)
+    $form.BackColor=[Drawing.Color]::FromArgb(21,41,58)
+    $form.ForeColor=[Drawing.Color]::FromArgb(232,248,252)
+    $script:glassActive=$false
+    $script:glassTitle=[Drawing.Brushes]::Azure
+    $script:glassSub=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(166,227,226))
+    $title.Visible=$false
+    $subtitle.Visible=$false
     $aboutButton.Anchor='Top, Right'
     $aboutButton.FlatStyle='Flat'
     $aboutButton.ForeColor=[Drawing.Color]::White
     $aboutButton.BackColor=[Drawing.Color]::FromArgb(37,71,86)
-    if ($script:brandIcon) {
-        $mark=[Windows.Forms.PictureBox]::new()
-        $mark.SetBounds(22,12,43,48)
-        $mark.Image=$script:brandIcon.ToBitmap()
-        $mark.SizeMode='CenterImage'
-        $mark.BackColor=[Drawing.Color]::Transparent
-        $hero.Controls.Add($mark)
-    }
-    $aboutButton.Add_Click({
-        [void][Windows.Forms.MessageBox]::Show($form,
-            "Rotação DNS 5.0`n`nAlternância de DNS IPv4, teste de latência e restauração do perfil original.`n`nProjeto de Douglas Pan. Código sob licença MIT.",
-            'Sobre o Rotação DNS','OK','Information')
+    # Paint the lettering on the same surface, with no separate opaque header.
+    $form.Add_Paint({
+        param($sender,$ev)
+        if (!$script:glassActive -and $form.ClientSize.Width -gt 1 -and $form.ClientSize.Height -gt 1) {
+            $wash=[Drawing.Drawing2D.LinearGradientBrush]::new($form.ClientRectangle,
+                [Drawing.Color]::FromArgb(19,36,57),[Drawing.Color]::FromArgb(34,76,87),54.0)
+            try { $ev.Graphics.FillRectangle($wash,$form.ClientRectangle) } finally { $wash.Dispose() }
+        }
+        $scale=[double]$form.DeviceDpi/96.0
+        if ($scale -le 0) { $scale=1.0 }
+        if ($script:brandIcon) {
+            $ev.Graphics.DrawIcon($script:brandIcon,[Drawing.Rectangle]::new([int](22*$scale),[int](15*$scale),[int](38*$scale),[int](38*$scale)))
+        }
+        $ev.Graphics.DrawString($title.Text,$title.Font,$script:glassTitle,[single](72*$scale),[single](8*$scale))
+        $ev.Graphics.DrawString($subtitle.Text,$subtitle.Font,$script:glassSub,[single](75*$scale),[single](49*$scale))
     })
+    $form.Add_Resize({ $form.Invalidate() })
+    $aboutButton.Add_Click({
+        $modal=[Windows.Forms.Form]::new()
+        $modal.Text='Sobre o Rotação DNS'
+        $modal.ClientSize=[Drawing.Size]::new(500,252)
+        $modal.StartPosition='CenterParent'
+        $modal.FormBorderStyle='FixedDialog'
+        $modal.MinimizeBox=$false; $modal.MaximizeBox=$false
+        $modal.Font=[Drawing.Font]::new('Segoe UI',10)
+        $modal.BackColor=[Drawing.Color]::FromArgb(25,52,66)
+        $modal.ForeColor=[Drawing.Color]::Azure
+        if ($script:brandIcon) { $modal.Icon=$script:brandIcon }
+        $modal.Tag=$false
+        $modal.Add_Shown({
+            param($sender,$ev)
+            try {
+                if ($script:glassActive -and [RotacaoDwm]::Apply($sender.Handle)) {
+                    $sender.Tag=$true; $sender.BackColor=[Drawing.Color]::Black; $sender.Invalidate($true)
+                }
+            } catch {}
+        })
+        $modal.Add_Paint({
+            param($sender,$ev)
+            $area=$sender.ClientRectangle
+            if (!$sender.Tag -and $area.Width -gt 1 -and $area.Height -gt 1) {
+                $fill=[Drawing.Drawing2D.LinearGradientBrush]::new($area,[Drawing.Color]::FromArgb(19,36,57),
+                    [Drawing.Color]::FromArgb(34,76,87),54.0)
+                try { $ev.Graphics.FillRectangle($fill,$area) } finally { $fill.Dispose() }
+            }
+        })
+        # Named records keep each complete label together in the PowerShell array.
+        $labels=@(
+            @{Text='Rotação DNS 5.1.1'; Size=20; Top=22}
+            @{Text='Teste e alternância de servidores DNS IPv4.'; Size=14; Top=66}
+            @{Text='Grupos, seleção livre e importação por CSV.'; Size=11; Top=105}
+            @{Text='Projeto de Douglas Pan · Licença MIT'; Size=11; Top=148}
+        )
+        foreach ($d in $labels) {
+            $label=[Windows.Forms.Label]::new()
+            $label.Text=$d.Text; $label.ForeColor=[Drawing.Color]::Azure; $label.BackColor=[Drawing.Color]::Transparent
+            $label.Font=[Drawing.Font]::new('Segoe UI',[single]$d.Size); $label.SetBounds(23,$d.Top,450,36)
+            $modal.Controls.Add($label)
+        }
+        $ok=[Windows.Forms.Button]::new(); $ok.Text='Fechar'; $ok.SetBounds(373,197,103,34)
+        $ok.DialogResult='OK'; $modal.Controls.Add($ok); $modal.AcceptButton=$ok; $modal.CancelButton=$ok
+        try { [void]$modal.ShowDialog($form) } finally { $modal.Dispose() }
+    })
+    foreach ($label in @($form.Controls | Where-Object { $_ -is [Windows.Forms.Label] -or $_ -is [Windows.Forms.CheckBox] })) {
+        $label.BackColor=[Drawing.Color]::Transparent
+        $label.ForeColor=[Drawing.Color]::FromArgb(236,249,252)
+    }
     $grid.BackColor=[Drawing.Color]::FromArgb(248,252,255)
     $grid.ForeColor=[Drawing.Color]::FromArgb(24,54,73)
-    foreach ($b in @($quickButton,$testButton,$stopButton,$addButton,$removeButton)) {
+    foreach ($b in @($blindButton,$quickButton,$testButton,$stopButton,$addButton,$removeButton,$newGroupButton,$editGroupButton,$importButton,$exportButton)) {
         $b.FlatStyle='Flat'
         $b.BackColor=[Drawing.Color]::FromArgb(223,237,247)
         $b.ForeColor=[Drawing.Color]::FromArgb(25,64,83)
@@ -151,7 +209,9 @@ try {
     $form.Add_Shown({
         # System material where supported; the gradient remains on other versions.
         try {
-            if ([Environment]::OSVersion.Version.Build -lt 22621) { return }
+            if ([Windows.Forms.SystemInformation]::HighContrast) { return }
+            $personalize=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue
+            if ($personalize -and $personalize.PSObject.Properties['EnableTransparency'] -and $personalize.EnableTransparency -eq 0) { return }
             if (!('RotacaoDwm' -as [type])) {
                 Add-Type -TypeDefinition @'
 using System;
@@ -161,21 +221,22 @@ public static class RotacaoDwm {
     public struct Margins { public int left, right, top, bottom; }
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int n);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Margins m);
-    public static bool Apply(IntPtr hwnd, int top) {
+    public static bool Apply(IntPtr hwnd) {
         int dark=1, round=2, acrylic=3;
         DwmSetWindowAttribute(hwnd,20,ref dark,4);
         DwmSetWindowAttribute(hwnd,33,ref round,4);
-        Margins m=new Margins { top=top };
+        Margins m=new Margins { left=-1, right=-1, top=-1, bottom=-1 };
         return DwmSetWindowAttribute(hwnd,38,ref acrylic,4)==0 &&
             DwmExtendFrameIntoClientArea(hwnd,ref m)==0;
     }
 }
 '@
             }
-            if ([RotacaoDwm]::Apply($form.Handle,$hero.Height)) {
-                $script:mica=$true
-                $hero.BackColor=[Drawing.Color]::Black
-                $hero.Invalidate()
+            if ([RotacaoDwm]::Apply($form.Handle)) {
+                $script:glassActive=$true
+                # Uniform compositing surface: no control paints a black title strip.
+                $form.BackColor=[Drawing.Color]::Black
+                $form.Invalidate($true)
             }
         } catch {}
     })
@@ -219,7 +280,7 @@ public static class RotacaoDwm {
     function Save-Prefs {
         try {
             New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
-            $val=[pscustomobject]@{Tray=$trayBox.Checked; Minutes=[int]$minutes.Value; Dhcp=$dhcpBox.Checked}
+            $val=[pscustomobject]@{Tray=$trayBox.Checked; Minutes=[int]$minutes.Value; Dhcp=$dhcpBox.Checked; Timeout=[int]$timeoutBox.Value}
             $val | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:prefFile -Encoding UTF8
         } catch { $status.Text='Não foi possível salvar as preferências.' }
     }
@@ -259,49 +320,183 @@ public static class RotacaoDwm {
         $busy = $null -ne $script:worker
         $dirty = Test-Path -LiteralPath $stateFile
         $startButton.Enabled = !$busy -and !$script:running -and ($adapterBox.SelectedIndex -ge 0) -and ($script:catalog.Count -gt 0)
+        $blindButton.Enabled=$startButton.Enabled
         $testButton.Enabled = !$busy -and !$script:running -and ($script:catalog.Count -gt 0)
         $quickButton.Enabled = !$busy -and $script:running
         $adapterBox.Enabled = !$busy -and !$script:running
         $stopButton.Enabled = !$script:pendingRestore -and ($script:running -or $dirty -or $busy)
-        $dhcpBox.Enabled=!$busy -and !$script:running
+        $dhcpBox.Enabled=$true
         $addButton.Enabled=!$busy -and !$script:running
+        $groupTabs.Enabled=$addButton.Enabled
+        $newGroupButton.Enabled=$addButton.Enabled
+        $editGroupButton.Enabled=$addButton.Enabled
+        $importButton.Enabled=$addButton.Enabled
+        $exportButton.Enabled=$groupTabs.SelectedIndex -ge 0
         $removeButton.Enabled=$addButton.Enabled -and ($grid.SelectedItems.Count -gt 0)
         $menuStart.Enabled=$startButton.Enabled; $menuQuick.Enabled=$quickButton.Enabled; $menuStop.Enabled=$stopButton.Enabled
         $tray.Text=if ($script:running) { 'RotacaoDNS: ciclo em execução' } else { 'RotacaoDNS: parado' }
     }
-    $script:catalogFile = Join-Path $stateDir 'catalog.json'
-    $script:catalog = @($pairs)
-    $script:seen = @{}
-    $script:rankNumber = @{}
-    $script:manual = @()
-    $script:manualPos = 0
+    $script:catalogFile=Join-Path $stateDir 'groups.json'
+    $oldCatalog=Join-Path $stateDir 'catalog.json'
+    $script:catalog=@($pairs); $script:seen=@{}; $script:rankNumber=@{}
+    $script:manual=@(); $script:manualPos=0; $script:blind=$false
+    function Read-Rows($rows) {
+        $names=@{}
+        foreach ($entry in $rows) {
+            if (!$entry.Name -or $entry.Name.Length -gt 70 -or @($entry.IPs).Count -notin @(1,2)) { throw 'Nome ou número de endereços inválido.' }
+            $label=([string]$entry.Name).Trim()
+            if (!$label -or $names.ContainsKey($label)) { throw "Nome duplicado ou vazio: $label" }
+            $names[$label]=$true
+            foreach ($ip in $entry.IPs) { Assert-IPv4 $ip }
+            if ($entry.IPs.Count -eq 2 -and $entry.IPs[0] -eq $entry.IPs[1]) { throw "Use IPs diferentes em $label." }
+            [pscustomobject]@{Name=$label; IPs=@($entry.IPs)}
+        }
+    }
+    try {
+        if (Test-Path -LiteralPath $oldCatalog) {
+            $script:catalog=@(Read-Rows @(Get-Content -LiteralPath $oldCatalog -Raw|ConvertFrom-Json))
+        }
+    } catch { $status.Text='Lista antiga inválida. Usei os servidores padrão sem apagar a lista antiga.' }
+    $script:groups=@(
+        [pscustomobject]@{Id='padrao'; Name='Padrão'; Rows=@($script:catalog)}
+        [pscustomobject]@{Id='a'; Name='Grupo A'; Rows=@()}
+        [pscustomobject]@{Id='b'; Name='Grupo B'; Rows=@()}
+        [pscustomobject]@{Id='c'; Name='Grupo C'; Rows=@()}
+    )
     try {
         if (Test-Path -LiteralPath $script:catalogFile) {
-            $saved = @(Get-Content -LiteralPath $script:catalogFile -Raw | ConvertFrom-Json)
-            if ($saved.Count -gt 80) { throw 'Lista acima do limite.' }
-            foreach ($entry in $saved) {
-                if (!$entry.Name -or $entry.Name.Length -gt 70 -or $entry.IPs.Count -notin @(1,2)) { throw 'Entrada inválida.' }
-                foreach ($ip in $entry.IPs) { Assert-IPv4 $ip }
-            }
-            $script:catalog = $saved
+            $cfg=Get-Content -LiteralPath $script:catalogFile -Raw|ConvertFrom-Json
+            if ($cfg.Version -ne 1 -or !@($cfg.Groups).Count) { throw 'Formato do catálogo inválido.' }
+            $gids=@{}
+            $recovered=@(foreach ($g in $cfg.Groups) {
+                if (!$g.Id -or !$g.Name -or $gids.ContainsKey([string]$g.Id)) { throw 'Grupo inválido.' }
+                $gids[[string]$g.Id]=$true
+                [pscustomobject]@{Id=[string]$g.Id; Name=[string]$g.Name; Rows=@(Read-Rows @($g.Rows))}
+            })
+            $script:groups=$recovered
         }
-    } catch { $status.Text='A lista salva é inválida. Exibindo a lista padrão sem substituí-la.' }
-    function Save-Catalog($newList) {
-        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
-        $tmp=Join-Path $stateDir ([guid]::NewGuid().ToString()+'.tmp')
+    } catch { $status.Text='Grupos salvos inválidos. Usei os grupos padrão sem apagar o arquivo.' }
+    $script:currentGroup=0
+    $script:changingGroups=$false
+    function Store-Groups($next) {
+        New-Item -ItemType Directory -Path $stateDir -Force|Out-Null
+        $temp=Join-Path $stateDir ([guid]::NewGuid().ToString('N')+'.tmp')
         try {
-            ConvertTo-Json -InputObject @($newList) -Depth 5 | Set-Content -LiteralPath $tmp -Encoding UTF8
+            [pscustomobject]@{Version=1; Groups=@($next)}|ConvertTo-Json -Depth 8 |
+                Set-Content -LiteralPath $temp -Encoding UTF8
             if ([IO.File]::Exists($script:catalogFile)) {
-                $rollback=$tmp+'.bak'
-                [IO.File]::Replace($tmp,$script:catalogFile,$rollback)
-                Remove-Item -LiteralPath $rollback -ErrorAction SilentlyContinue
-            } else { [IO.File]::Move($tmp,$script:catalogFile) }
-        } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue } }
-        $script:catalog=@($newList)
+                $backup=$script:catalogFile+'.previous'
+                if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup }
+                [IO.File]::Replace($temp,$script:catalogFile,$backup)
+            } else { [IO.File]::Move($temp,$script:catalogFile) }
+        } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue } }
+        $script:groups=@($next)
+    }
+    function Save-Catalog($newList) {
+        $rows=@(Read-Rows @($newList))
+        $next=@(for ($i=0;$i -lt $script:groups.Count;$i++) {
+            $g=$script:groups[$i]
+            if ($i -eq $script:currentGroup) { [pscustomobject]@{Id=$g.Id;Name=$g.Name;Rows=$rows} } else { $g }
+        })
+        Store-Groups $next
+        $script:catalog=$rows
+    }
+    function Open-Group([int]$n) {
+        if ($n -lt 0 -or $n -ge $script:groups.Count) { return }
+        $script:currentGroup=$n
+        $script:catalog=@($script:groups[$n].Rows)
+        $script:seen=@{}; $script:rank=@(); $script:rankNumber=@{}
+        Fill-List
+        $status.Text="Aba $($script:groups[$n].Name): $($script:catalog.Count) serviço(s)."
+        Update-Buttons
+    }
+    function Refresh-Groups([int]$select) {
+        $script:changingGroups=$true
+        try {
+            $groupTabs.TabPages.Clear()
+            foreach ($g in $script:groups) { [void]$groupTabs.TabPages.Add([string]$g.Name) }
+            $groupTabs.SelectedIndex=$select
+        } finally { $script:changingGroups=$false }
+        Open-Group $select
+    }
+    function Edit-Group([switch]$New) {
+        try {
+            Add-Type -AssemblyName Microsoft.VisualBasic
+            $current=$script:groups[$script:currentGroup]
+            $default=if ($New) { '' } else { $current.Name }
+            $name=[Microsoft.VisualBasic.Interaction]::InputBox('Nome da aba (até 30 caracteres):','Rotação DNS',$default).Trim()
+            if (!$name) { return }
+            if ($name.Length -gt 30) { throw 'Use até 30 caracteres.' }
+            if ($script:groups.Name -contains $name -and ($New -or $current.Name -ne $name)) { throw 'Essa aba já existe.' }
+            if ($New) {
+                $g=[pscustomobject]@{Id=[guid]::NewGuid().ToString('N');Name=$name;Rows=@()}
+                Store-Groups (@($script:groups)+@($g))
+                Refresh-Groups ($script:groups.Count-1)
+            } else {
+                $next=@(foreach($g in $script:groups) {
+                    if ($g.Id -eq $current.Id) { [pscustomobject]@{Id=$g.Id;Name=$name;Rows=@($g.Rows)} } else { $g }
+                })
+                Store-Groups $next
+                Refresh-Groups $script:currentGroup
+            }
+        } catch { $status.Text="Grupo não alterado: $_" }
+    }
+    function Import-Group {
+        $dialog=[Windows.Forms.OpenFileDialog]::new()
+        $dialog.Filter='Arquivos CSV (*.csv)|*.csv'
+        try {
+            if ($dialog.ShowDialog($form) -ne 'OK') { return }
+            if ((Get-Item -LiteralPath $dialog.FileName).Length -gt 5MB) { throw 'O CSV ultrapassa 5 MB.' }
+            $header=Get-Content -LiteralPath $dialog.FileName -TotalCount 1 -Encoding UTF8
+            if (!$header) { throw 'O CSV precisa do cabeçalho Nome;Primario;Secundario.' }
+            $sep=if ($header -like '*;*') { ';' } else { ',' }
+            $columns=@(($header -split [regex]::Escape($sep)) | ForEach-Object { $_.Trim().Trim('"') })
+            if ($columns.Count -ne 3 -or $columns[0] -ne 'Nome' -or $columns[1] -notin @('Primario','Primário') -or $columns[2] -notin @('Secundario','Secundário')) {
+                throw 'Use três colunas: Nome, Primario e Secundario.'
+            }
+            $inputRows=@(Import-Csv -LiteralPath $dialog.FileName -Delimiter $sep -Encoding UTF8)
+            $incoming=@(foreach ($r in $inputRows) {
+                $a=([string]$r.PSObject.Properties[$columns[1]].Value).Trim()
+                $b=([string]$r.PSObject.Properties[$columns[2]].Value).Trim()
+                $label=([string]$r.Nome).Trim()
+                if ($label -match "^'['=+@-]") { $label=$label.Substring(1) }
+                if ($b) { [pscustomobject]@{Name=$label;IPs=@($a,$b)} }
+                else { [pscustomobject]@{Name=$label;IPs=@($a)} }
+            })
+            $valid=@(Read-Rows $incoming)
+            $choice=[Windows.Forms.MessageBox]::Show($form,
+                "Substituir os serviços da aba atual?`nSim: substitui a lista. Não: adiciona os serviços do CSV. Cancelar: não muda nada.",
+                'Importar CSV','YesNoCancel','Question')
+            if ($choice -eq 'Cancel') { return }
+            $new=if ($choice -eq 'Yes') { $valid } else { @($script:catalog)+$valid }
+            Save-Catalog @($new)
+            Fill-List; Update-Buttons
+            $status.Text="Importação concluída: $($script:catalog.Count) serviço(s) nesta aba."
+        } catch { $status.Text="Nada foi importado: $_" }
+        finally { $dialog.Dispose() }
+    }
+    function Export-Group {
+        $dialog=[Windows.Forms.SaveFileDialog]::new()
+        $dialog.Filter='Arquivos CSV (*.csv)|*.csv'
+        $dialog.FileName='rotacao-dns.csv'
+        try {
+            if ($dialog.ShowDialog($form) -ne 'OK') { return }
+            $records=@(foreach ($entry in $script:catalog) {
+                $name=[string]$entry.Name
+                if ($name -match "^['=+@-]") { $name="'"+$name }
+                [pscustomobject]@{Nome=$name;Primario=[string]$entry.IPs[0];Secundario=[string]$entry.IPs[1]}
+            })
+            if ($records.Count) { $records|Export-Csv -LiteralPath $dialog.FileName -Delimiter ';' -Encoding UTF8 -NoTypeInformation }
+            else { 'Nome;Primario;Secundario'|Set-Content -LiteralPath $dialog.FileName -Encoding UTF8 }
+            $status.Text='CSV exportado com Nome, Primario e Secundario.'
+        } catch { $status.Text="Exportação não concluída: $_" }
+        finally { $dialog.Dispose() }
     }
     $script:sortColumn=-1
     $script:sortDesc=$false
     $script:reordering=$false
+    $script:markOrder=@()
+    $script:updatingChecks=$false
     $script:columnLabels=@('Pos.','Serviço','IP preferido','Mediana','IP reserva','Mediana')
 
     function Get-ColumnKey([int]$i,[int]$column) {
@@ -372,6 +567,7 @@ public static class RotacaoDwm {
     })
 
     function Fill-List {
+        $script:markOrder=@()
         $script:rankNumber=@{}
         $grid.BeginUpdate()
         try {
@@ -396,7 +592,7 @@ public static class RotacaoDwm {
         if (!$script:seen.ContainsKey($ip)) { return 'Não medido' }
         $x=$script:seen[$ip]
         if (!$x.Done) { return 'Medindo…' }
-        if ($null -eq $x.Ms) { return 'Falhou' }
+        if ($null -eq $x.Ms) { if ($x.Reason) { return [string]$x.Reason }; return 'Falhou' }
         return ('{0:F1} ms' -f $x.Ms)
     }
     function Paint-List {
@@ -410,7 +606,6 @@ public static class RotacaoDwm {
                 $row.SubItems[5].Text=Get-Cell $entry.IPs[1]
             }
         } finally { $grid.EndUpdate() }
-        if ($script:sortColumn -in @(0,3,5)) { Sort-Grid }
     }
     function Show-Rank($rank) {
         $script:rankNumber=@{}
@@ -422,12 +617,13 @@ public static class RotacaoDwm {
             }
         }
         Paint-List
+        if ($script:sortColumn -in @(0,3,5)) { Sort-Grid }
     }
     function Drain-Progress {
         if (!$script:req) { return }
         $sample=$null; $changed=$false
         while ($script:req.Progress.TryDequeue([ref]$sample)) {
-            $script:seen[$sample.IP]=@{Done=$true; Ms=$sample.Ms}
+            $script:seen[$sample.IP]=@{Done=$true; Ms=$sample.Ms; Reason=$sample.Reason}
             $changed=$true
         }
         if ($changed) { Paint-List }
@@ -458,7 +654,6 @@ public static class RotacaoDwm {
                 $first=$inputs[1].Text.Trim()
                 $second=$inputs[2].Text.Trim()
                 if (!$name) { throw 'Digite um nome para o serviço.' }
-                if ($script:catalog.Count -ge 80) { throw 'Limite de 80 serviços.' }
                 if ($script:catalog.Name -contains $name) { throw 'Esse nome já está na lista.' }
                 Assert-IPv4 $first
                 $ips=@($first)
@@ -491,7 +686,7 @@ public static class RotacaoDwm {
         if ($action -eq 'Fast') { $previous = @($script:rank) }
         $target=-1
         if ($action -in @('ManualStart','ManualSwitch')) { $target=$script:manual[$script:manualPos] }
-        if ($action -in @('Start','Probe','Test','ManualStart','ManualSwitch') -or ($action -eq 'Fast' -and !$dhcpBox.Checked)) {
+        if (($action -in @('Start','Probe','Test') -or ($target -ge 0 -and !$script:blind)) -or ($action -eq 'Fast' -and !$dhcpBox.Checked)) {
             $measuring=if ($target -ge 0) { @($script:catalog[$target]) } else { @($script:catalog) }
             foreach ($entry in $measuring) {
                 foreach ($ip in $entry.IPs) { $script:seen[$ip]=@{Done=$false; Ms=$null} }
@@ -499,7 +694,7 @@ public static class RotacaoDwm {
             $script:rankNumber=@{}; Paint-List
         }
         $script:req = [pscustomobject]@{
-            Action=$action; Adapter=$script:guid; Ranking=$previous; Catalog=@($script:catalog); Target=$target; UseDhcp=$dhcpBox.Checked
+            Action=$action; Adapter=$script:guid; Ranking=$previous; Catalog=@($script:catalog); Target=$target; UseDhcp=$dhcpBox.Checked; Timeout=[int]$timeoutBox.Value; Blind=$script:blind
             Progress=[Collections.Concurrent.ConcurrentQueue[object]]::new()
             Cancel=[Threading.ManualResetEventSlim]::new($false)
         }
@@ -507,6 +702,7 @@ public static class RotacaoDwm {
         elseif ($action -eq 'Fast' -and $dhcpBox.Checked) { $status.Text = 'Aplicando o mais rápido do último teste…' }
         elseif ($action -eq 'Network') { $status.Text = 'Voltando ao DNS automático da rede…' }
         elseif ($action -eq 'Probe') { $status.Text = 'DNS automático ativo. Medindo os serviços…' }
+        elseif ($target -ge 0 -and $script:blind) { $status.Text="Aplicando sem testar: $($script:catalog[$target].Name)…" }
         elseif ($target -ge 0) { $status.Text = "Testando apenas $($script:catalog[$target].Name)…" }
         else { $status.Text = 'Medindo os serviços da lista…' }
         $script:worker = [PowerShell]::Create()
@@ -542,7 +738,8 @@ public static class RotacaoDwm {
     $script:syncOptions=$false
     $trayBox.Add_CheckedChanged({ $tray.Visible=$trayBox.Checked; Save-Prefs })
     $minutes.Add_ValueChanged({ Save-Prefs })
-    $dhcpBox.Add_CheckedChanged({ Save-Prefs })
+    $timeoutBox.Add_ValueChanged({ Save-Prefs })
+    $dhcpBox.Add_CheckedChanged({ Save-Prefs; if ($script:running) { $manualHint.Text='A opção de DNS do Windows vale na próxima troca.' } })
     $bootBox.Add_CheckedChanged({
         if ($script:syncOptions) { return }
         try { Set-AutoStart $bootBox.Checked }
@@ -559,29 +756,48 @@ public static class RotacaoDwm {
     $menuExit.Add_Click({ $script:forceExit=$true; Show-Main; $form.Close() })
     $form.Add_Resize({ if ($trayBox.Checked -and $form.WindowState -eq 'Minimized') { $form.Hide() } })
     $grid.Add_ItemCheck({
-        param($sender,$e)
         if ($script:reordering) { return }
-        if ($script:running -or $script:worker -or ($e.NewValue -eq 'Checked' -and $grid.CheckedItems.Count -ge 2)) {
-            $e.NewValue=$e.CurrentValue
-        }
+        if ($script:running) { $manualHint.Text='As novas marcações valem no próximo Iniciar.' }
+        else { $manualHint.Text='Marque quantos serviços quiser. Sem marcas: trabalha com a aba ativa.' }
     })
     $grid.Add_SelectedIndexChanged({ if (!$script:reordering) { Update-Buttons } })
     $addButton.Add_Click({ Add-Service })
     $removeButton.Add_Click({ Remove-Service })
-    Fill-List
-    function Start-Selected {
+    $newGroupButton.Add_Click({ Edit-Group -New })
+    $editGroupButton.Add_Click({ Edit-Group })
+    $importButton.Add_Click({ Import-Group })
+    $exportButton.Add_Click({ Export-Group })
+    $groupTabs.Add_SelectedIndexChanged({
+        if (!$script:changingGroups -and !$script:running -and !$script:worker) { Open-Group $groupTabs.SelectedIndex }
+    })
+    Refresh-Groups 0
+    function Start-Selected([switch]$Blind) {
+        if ($script:running -or $script:worker -or $adapterBox.SelectedIndex -lt 0 -or !$script:catalog.Count) { return }
+        $script:blind=[bool]$Blind
         $script:manual=@($grid.CheckedItems | ForEach-Object { [int]$_.Tag } | Sort-Object)
-        if ($script:manual.Count -eq 1) { $status.Text='Marque um segundo serviço ou desmarque o atual para usar o ciclo automático.'; return }
         $script:manualPos=0
-        $script:guid = [guid]$script:adapters[$adapterBox.SelectedIndex].InterfaceGuid
+        $script:guid=[guid]$script:adapters[$adapterBox.SelectedIndex].InterfaceGuid
         if (!$script:isAdmin) {
-            $choices=if ($script:manual.Count -eq 2) { $script:manual -join ',' } else { '-' }
-            Invoke-Elevated ("--rotacao-admin-start {0} {1} {2} {3}" -f $script:guid,[int]$minutes.Value,$choices,$identity.User.Value)
+            try {
+                New-Item -ItemType Directory -Path $stateDir -Force|Out-Null
+                $token=[guid]::NewGuid().ToString('N')
+                $requestPath=Join-Path $stateDir ("request-"+$token+".json")
+                [pscustomobject]@{
+                    Sid=$identity.User.Value; Group=$script:groups[$script:currentGroup].Id
+                    Adapter=$script:guid.ToString(); Checked=@($script:manual); Blind=[bool]$Blind
+                    Timeout=[int]$timeoutBox.Value; Minutes=[int]$minutes.Value; Dhcp=$dhcpBox.Checked
+                }|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $requestPath -Encoding UTF8
+                Invoke-Elevated ("--rotacao-admin-ticket {0}" -f $token)
+                if (!$script:allowClose) { Remove-Item -LiteralPath $requestPath -ErrorAction SilentlyContinue }
+            } catch { $status.Text="Não foi possível iniciar: $_" }
             return
+        }
+        if ($Blind -and !$script:manual.Count) {
+            $script:manual=@(0..($script:catalog.Count-1))
         }
         $script:running=$true
         $script:rank=@(); $script:phase='Off'; $script:phaseClock.Reset(); Show-Rank @()
-        if ($script:manual.Count -eq 2) { Begin-Dns ManualStart } else { Begin-Dns Start }
+        if ($script:manual.Count) { Begin-Dns ManualStart } else { Begin-Dns Start }
     }
     function Stop-Selected {
         if (!$script:isAdmin -and !$script:worker -and (Test-Path -LiteralPath $stateFile)) {
@@ -590,11 +806,12 @@ public static class RotacaoDwm {
         Request-Stop
     }
     $startButton.Add_Click({ Start-Selected })
+    $blindButton.Add_Click({ Start-Selected -Blind })
     function Advance-Phase {
         if ($script:phase -eq 'Fast') {
             if ($dhcpBox.Checked) { Begin-Dns Network } else { Begin-Dns Fast }
         } elseif ($script:phase -eq 'Network') {
-            if ($script:manual.Count -eq 2) { Begin-Dns ManualSwitch } else { Begin-Dns Fast }
+            if ($script:manual.Count -gt 0) { Begin-Dns ManualSwitch } else { Begin-Dns Fast }
         } elseif ($script:phase -eq 'Manual') {
             if ($dhcpBox.Checked) { Begin-Dns Network } else { Begin-Dns ManualSwitch }
         } elseif ($script:phase -eq 'ManualRetry') { Begin-Dns ManualSwitch }
@@ -629,9 +846,9 @@ public static class RotacaoDwm {
                 }
                 if ($x.Phase -and $script:running) {
                     $script:phase=$x.Phase
-                    if ($x.Phase -eq 'Manual') { $script:manualPos=1-$script:manualPos }
+                    if ($x.Phase -in @('Manual','ManualRetry') -and $script:manual.Count) { $script:manualPos=($script:manualPos+1)%$script:manual.Count }
                     $script:phaseClock.Restart()
-                    $prefetch=$x.Phase -eq 'Network' -and $script:manual.Count -ne 2
+                    $prefetch=$x.Phase -eq 'Network' -and !$script:manual.Count
                     if ($prefetch) { $script:rank=@() }
                 }
                 if ($x.Active) { $active.Text="Em uso: $($x.Active)" }
@@ -678,29 +895,36 @@ public static class RotacaoDwm {
     $form.Add_Shown({
         if ($script:boot -and $trayBox.Checked) { $form.Hide() }
         if (!$script:isAdmin) { return }
-        if ($script:launchLine -match '\s--rotacao-admin-start ([0-9a-fA-F-]{36}) ([0-9]{1,3}) (-|[0-9]{1,2},[0-9]{1,2}) (S-[0-9-]+)\s*$') {
-            $wanted=[guid]$Matches[1]
-            $mins=[int]$Matches[2]
-            $choices=$Matches[3]
-            if ($Matches[4] -ne $identity.User.Value) {
-                $status.Text='Use a mesma conta do Windows para manter a lista e o backup.'; return
-            }
-            if ($choices -ne '-') {
-                $ids=@($choices.Split(',') | ForEach-Object { [int]$_ })
-                if ($ids[0] -ge $grid.Items.Count -or $ids[1] -ge $grid.Items.Count -or $ids[0] -eq $ids[1]) {
-                    $status.Text='A seleção não está mais na lista.'; return
+        if ($script:launchLine -match '\s--rotacao-admin-ticket ([0-9a-fA-F]{32})\s*$') {
+            $requestPath=Join-Path $stateDir ("request-"+$Matches[1]+".json")
+            try {
+                $requestFile=Get-Item -LiteralPath $requestPath
+                if (([datetime]::UtcNow-$requestFile.LastWriteTimeUtc).TotalMinutes -gt 10) { throw 'A solicitação expirou.' }
+                if ($requestFile.Length -gt 256KB) { throw 'Solicitação de início acima do limite.' }
+                $ticket=Get-Content -LiteralPath $requestPath -Raw|ConvertFrom-Json
+                if ($ticket.Sid -ne $identity.User.Value) { throw 'Use a mesma conta do Windows para acessar seus dados.' }
+                Remove-Item -LiteralPath $requestPath
+                $indices=@(for($i=0;$i -lt $script:groups.Count;$i++) { if ($script:groups[$i].Id -eq $ticket.Group) { $i } })
+                if ($indices.Count -ne 1) { throw 'A aba solicitada não foi encontrada.' }
+                $groupTabs.SelectedIndex=$indices[0]
+                $ids=@($ticket.Checked|ForEach-Object { [int]$_ }|Sort-Object -Unique)
+                foreach ($id in $ids) { if ($id -lt 0 -or $id -ge $grid.Items.Count) { throw 'A seleção não está mais na lista.' } }
+                foreach ($row in $grid.Items) { $row.Checked=[int]$row.Tag -in $ids }
+                $wanted=[guid]$ticket.Adapter
+                $mins=[int]$ticket.Minutes
+                $timeout=[int]$ticket.Timeout
+                for ($i=0; $i -lt $script:adapters.Count; $i++) {
+                    if ([guid]$script:adapters[$i].InterfaceGuid -eq $wanted) {
+                        $adapterBox.SelectedIndex=$i
+                        $minutes.Value=[Math]::Max(1,[Math]::Min(120,$mins))
+                        $timeoutBox.Value=[Math]::Max(1,[Math]::Min(60,$timeout))
+                        $dhcpBox.Checked=[bool]$ticket.Dhcp
+                        Start-Selected -Blind:([bool]$ticket.Blind)
+                        return
+                    }
                 }
-                foreach ($row in $grid.Items) { if ([int]$row.Tag -in $ids) { $row.Checked=$true } }
-            }
-            for ($i=0; $i -lt $script:adapters.Count; $i++) {
-                if ([guid]$script:adapters[$i].InterfaceGuid -eq $wanted) {
-                    $adapterBox.SelectedIndex=$i
-                    $minutes.Value=[Math]::Max(1,[Math]::Min(120,$mins))
-                    Start-Selected
-                    return
-                }
-            }
-            $status.Text='O adaptador solicitado não está mais conectado.'
+                throw 'O adaptador solicitado não está mais conectado.'
+            } catch { $status.Text="Não foi possível iniciar: $_" }
         } elseif ($script:launchLine -match '\s--rotacao-admin-restore (S-[0-9-]+)\s*$') {
             if ($Matches[1] -eq $identity.User.Value) { Request-Stop }
             else { $status.Text='Use a mesma conta do Windows para acessar o backup.' }
@@ -712,6 +936,7 @@ public static class RotacaoDwm {
 } finally {
     if ($script:tray) { $script:tray.Visible=$false; $script:tray.Dispose() }
     if ($script:brandIcon) { $script:brandIcon.Dispose() }
+    if ($script:brandIconStream) { $script:brandIconStream.Dispose() }
     if ($script:timer) { $script:timer.Stop(); $script:timer.Dispose() }
     if ($script:held) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

@@ -101,17 +101,20 @@ function Restore-Original {
 }
 
 function Measure-List([object[]]$target) {
-    $times = @{}
-    $work = @()
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 8)
+    $times=@{}
+    $todo=[Collections.Generic.Queue[string]]::new()
+    foreach ($ip in ($target | ForEach-Object { $_.IPs } | Select-Object -Unique)) { $todo.Enqueue($ip) }
+    $jobs=[Collections.Generic.List[object]]::new()
+    $retired=[Collections.Generic.List[object]]::new()
+    $maxSeconds=[Math]::Min(60,[Math]::Max(1,[int]$script:timeout))
+    $pool=[RunspaceFactory]::CreateRunspacePool(1,8)
     try {
         $pool.Open()
-        foreach ($ip in ($target | ForEach-Object { $_.IPs } | Select-Object -Unique)) {
-            if ($script:cancel -and $script:cancel.IsSet) { return $times }
-            $ps = [PowerShell]::Create()
-            $job = [pscustomobject]@{IP=$ip; Shell=$ps; Task=$null; Reported=$false}
-            $work += $job
-            $ps.RunspacePool = $pool
+        while (($todo.Count -or $jobs.Count) -and !($script:cancel -and $script:cancel.IsSet)) {
+            while ($todo.Count -and $jobs.Count -lt 8) {
+                $ip=$todo.Dequeue()
+                $ps=[PowerShell]::Create()
+                $ps.RunspacePool=$pool
             [void]$ps.AddScript({
                 param($ip)
                 Import-Module DnsClient -ErrorAction Stop
@@ -125,33 +128,42 @@ function Measure-List([object[]]$target) {
                 }
                 @($samples | Sort-Object)[1]
             }).AddArgument($ip)
-            $job.Task = $ps.BeginInvoke()
-        }
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        while ($true) {
-            if ($script:cancel -and $script:cancel.IsSet) { break }
-            $expired=$deadline.Elapsed.TotalSeconds -ge 42
-            $pending=$false
-            foreach ($job in $work) {
-                if ($job.Reported) { continue }
-                if (!$job.Task.IsCompleted -and !$expired) { $pending=$true; continue }
-                $job.Reported=$true
-                $ms=$null
-                if ($job.Task.IsCompleted) {
-                    try {
-                        $v=$job.Shell.EndInvoke($job.Task)
-                        if ($v.Count -eq 1) { $ms=[double]$v[0]; $times[$job.IP]=$ms }
-                    } catch {}
-                }
-                if ($null -ne $script:progress) {
-                    $script:progress.Enqueue([pscustomobject]@{IP=$job.IP; Ms=$ms})
-                }
+
+                $j=[pscustomobject]@{IP=$ip; Shell=$ps; Task=$null; Clock=[Diagnostics.Stopwatch]::StartNew()}
+                $jobs.Add($j)
+                $j.Task=$ps.BeginInvoke()
             }
-            if (!$pending -or $expired) { break }
-            Start-Sleep -Milliseconds 100
+            foreach ($j in $jobs.ToArray()) {
+                $expired=$j.Clock.Elapsed.TotalSeconds -ge $maxSeconds
+                if (!$j.Task.IsCompleted -and !$expired) { continue }
+                $ms=$null
+                $reason='Falhou'
+                if ($j.Task.IsCompleted -and !$expired) {
+                    try {
+                        $v=$j.Shell.EndInvoke($j.Task)
+                        if ($v.Count -eq 1) { $ms=[double]$v[0]; $times[$j.IP]=$ms; $reason='' }
+                    } catch {}
+                    $j.Shell.Dispose()
+                } elseif ($j.Task.IsCompleted) {
+                    $reason='Tempo limite'
+                    $j.Shell.Dispose()
+                } else {
+                    $reason='Tempo limite'
+                    try { [void]$j.Shell.BeginStop($null,$null) } catch {}
+                    $retired.Add($j)
+                }
+                [void]$jobs.Remove($j)
+                if ($null -ne $script:progress) { $script:progress.Enqueue([pscustomobject]@{IP=$j.IP;Ms=$ms;Reason=$reason}) }
+            }
+            foreach ($j in $retired.ToArray()) {
+                if ($j.Task.IsCompleted) { $j.Shell.Dispose(); [void]$retired.Remove($j) }
+            }
+            if ($jobs.Count) { Start-Sleep -Milliseconds 45 }
         }
     } finally {
-        foreach ($job in $work) { $job.Shell.Dispose() }
+        foreach ($j in $jobs.ToArray()+$retired.ToArray()) {
+            $j.Shell.Dispose()
+        }
         $pool.Dispose()
     }
     return $times
@@ -224,6 +236,7 @@ function Use-NetworkDns([guid] $guid) {
 function Invoke-DnsAction($req) {
     $script:cancel = $req.Cancel
     $script:progress = $req.Progress
+    $script:timeout = $req.Timeout
     $pairs=@($req.Catalog)
     $out = [pscustomobject]@{Message=''; Active=''; Ranking=@(); Refreshed=$false; Phase=''}
     switch ($req.Action) {
@@ -249,7 +262,8 @@ function Invoke-DnsAction($req) {
     $manual=$req.Action -in @('ManualStart','ManualSwitch')
     if ($manual) {
         if ($req.Target -lt 0 -or $req.Target -ge $pairs.Count) { throw 'Seleção inválida.' }
-        $out.Ranking=@(Get-Ranking -target @($pairs[$req.Target]))
+        if ($req.Blind) { $out.Ranking=@($pairs[$req.Target]) }
+        else { $out.Ranking=@(Get-Ranking -target @($pairs[$req.Target])) }
     } elseif ($req.Action -in @('Start','Test','Probe') -or ($req.Action -eq 'Fast' -and !$req.UseDhcp)) {
         $out.Ranking = @(Get-Ranking)
         $out.Refreshed = !$script:cancel.IsSet
